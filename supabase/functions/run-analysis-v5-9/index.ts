@@ -282,6 +282,8 @@ async function executableContractCount(db: any, symbol: string, optionType: stri
     .from('option_market_snapshots')
     .select('retrieved_at')
     .eq('underlying_symbol', symbol)
+    .eq('is_demo', false)
+    .like('source_name', 'Massive Options%')
     .gte('retrieved_at', new Date(Date.now() - 36 * 3600000).toISOString())
     .order('retrieved_at', { ascending: false })
     .limit(1)
@@ -293,6 +295,8 @@ async function executableContractCount(db: any, symbol: string, optionType: stri
     .select('expiration,strike,bid,ask,option_type')
     .eq('underlying_symbol', symbol)
     .eq('retrieved_at', latest.retrieved_at)
+    .eq('is_demo', false)
+    .like('source_name', 'Massive Options%')
     .eq('option_type', optionType)
     .limit(1000);
   if (error) return 0;

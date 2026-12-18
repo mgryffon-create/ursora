@@ -77,13 +77,53 @@ export function createMassiveClient(apiKey: string, fetcher: typeof fetch = fetc
 
 export type MassiveClient = ReturnType<typeof createMassiveClient>;
 
-export function quoteTimeframe(item: JsonObject): string {
+export function quoteTimeframe(item: JsonObject, configuredTier?: string): string {
   const frames = [item.last_quote?.timeframe, item.last_trade?.timeframe].filter(Boolean).map(v => String(v).toUpperCase());
   // Never describe a mixed or unknown payload as real-time.
-  if (!frames.length) return 'snapshot · quote latency unreported';
+  if (!frames.length) return configuredTier === 'starter' ? 'Starter · 15m delayed aggregates' : 'snapshot · quote latency unreported';
   if (frames.every(v => v === 'REAL-TIME')) return 'real-time quotes/trades';
   if (frames.some(v => v === 'DELAYED')) return 'delayed quotes/trades';
   return 'snapshot · mixed/unreported latency';
+}
+
+/**
+ * Normalize actual contract values. Starter typically omits last_quote and
+ * last_trade. The day.close is then an indicative aggregate close, never a mid.
+ * Quotes with a crossed/invalid market must not produce a valid spread.
+ */
+export function normalizeMassiveOption(item: JsonObject, underlying: string, retrievedAt: string, configuredTier?: string) {
+  const details = item.details ?? {};
+  const day = item.day ?? {};
+  const greeks = item.greeks ?? {};
+  const quote = item.last_quote ?? {};
+  const trade = item.last_trade ?? {};
+  const ticker = typeof details.ticker === 'string' ? details.ticker : '';
+  const type = String(details.contract_type ?? '').toLowerCase();
+  const optionType = type === 'call' ? 'CALL' : type === 'put' ? 'PUT' : null;
+  const strike = massiveNumber(details.strike_price);
+  const expiration = String(details.expiration_date ?? '');
+  // Existing candidate premium math is for standard 100-share contracts.
+  if (!ticker || !optionType || strike === null || strike <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(expiration) || massiveNumber(details.shares_per_contract) !== 100) return null;
+  const rawBid = massiveNumber(quote.bid);
+  const rawAsk = massiveNumber(quote.ask);
+  const bid = rawBid !== null && rawBid >= 0 ? rawBid : null;
+  const ask = rawAsk !== null && rawAsk > 0 ? rawAsk : null;
+  const validMarket = bid !== null && ask !== null && ask >= bid;
+  const mid = validMarket ? (bid + ask) / 2 : null;
+  const tradePrice = massiveNumber(trade.price);
+  const dayClose = massiveNumber(day.close);
+  const price = (tradePrice !== null && tradePrice >= 0 ? tradePrice : null) ?? mid ?? (dayClose !== null && dayClose >= 0 ? dayClose : null);
+  return {
+    underlying_symbol: underlying, option_symbol: ticker, instrument_id: ticker,
+    option_type: optionType, strike, expiration, price,
+    bid: validMarket ? bid : null, ask: validMarket ? ask : null,
+    volume: massiveNumber(day.volume), open_interest: massiveNumber(item.open_interest),
+    implied_volatility: massiveNumber(item.implied_volatility),
+    delta: massiveNumber(greeks.delta), gamma: massiveNumber(greeks.gamma),
+    theta: massiveNumber(greeks.theta), vega: massiveNumber(greeks.vega),
+    spread_pct: mid !== null && mid > 0 ? ((ask! - bid!) / mid) * 100 : null,
+    retrieved_at: retrievedAt, source_name: 'Massive Options · ' + quoteTimeframe(item, configuredTier), is_demo: false,
+  };
 }
 
 export function normalizeMassiveNews(item: JsonObject, symbol: string | null, retrievedAt: string) {

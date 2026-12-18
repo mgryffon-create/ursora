@@ -1,5 +1,7 @@
 import db from '@/lib/db';
 import { APP_CONFIG } from '@/lib/config';
+import { summarizeOptionBatch, type OptionMarketSummary } from '@/lib/option-market-summary';
+export type { OptionMarketSummary } from '@/lib/option-market-summary';
 import type {
   ActiveAnalysis, AnalysisRun, Bar, ChartHorizon, ContractCandidate, EarningsEvent, EconomicEvent, FeedEvent, Filing, TraderProfile,
   MarketMover, MarketSnapshot, NewsItem, PaperTrade, ProviderConfig, Quote,
@@ -841,84 +843,37 @@ export async function fetchSignalHistory(symbol?: string, limit = 120): Promise<
   return rows<Signal>(data as Signal[]);
 }
 
-export interface OptionMarketSummary {
-  retrieved_at: string | null;
-  source_name: string | null;
-  call_volume: number | null;
-  put_volume: number | null;
-  put_call_ratio: number | null;
-  total_oi: number | null;
-  iv: number | null;
-  unusual_options_volume: boolean | null;
-  contract_count: number;
-}
-
 export async function fetchOptionMarketSummary(
   symbol: string,
   underlyingPrice?: number | null,
 ): Promise<OptionMarketSummary | null> {
   const normalized = String(symbol).trim().toUpperCase();
-  const { data, error } = await db
+  // Look up the latest actual Massive batch first, then retrieve exactly that batch.
+  // Never mix stale older contracts, demo chains, or arbitrary 500-row truncation.
+  const { data: latest, error: latestError } = await db
     .from('option_market_snapshots')
-    .select('option_type,strike,volume,open_interest,implied_volatility,retrieved_at,source_name')
+    .select('retrieved_at')
     .eq('underlying_symbol', normalized)
+    .eq('is_demo', false)
+    .like('source_name', 'Massive Options%')
     .order('retrieved_at', { ascending: false })
-    .limit(500);
+    .limit(1)
+    .maybeSingle();
+  if (latestError) throw latestError;
+  if (!latest?.retrieved_at) return null;
+  const { data, error, count } = await db
+    .from('option_market_snapshots')
+    .select('option_symbol,option_type,strike,expiration,price,volume,open_interest,implied_volatility,delta,gamma,theta,vega,bid,ask,retrieved_at,source_name', { count: 'exact' })
+    .eq('underlying_symbol', normalized)
+    .eq('is_demo', false)
+    .like('source_name', 'Massive Options%')
+    .eq('retrieved_at', latest.retrieved_at)
+    .order('option_symbol', { ascending: true })
+    .limit(1000);
   if (error) throw error;
-
-  const all = rows<any>(data as any[]);
-  if (!all.length) return null;
-
-  const latestAt = String(all[0]?.retrieved_at ?? '');
-  const batch = all.filter((row) => String(row.retrieved_at ?? '') === latestAt);
-  if (!batch.length) return null;
-
-  const numeric = (value: unknown): number | null => {
-    const parsed = Number(value);
-    return value === null || value === undefined || value === '' || !Number.isFinite(parsed) ? null : parsed;
-  };
-
-  const calls = batch.filter((row) => String(row.option_type).toUpperCase() === 'CALL');
-  const puts = batch.filter((row) => String(row.option_type).toUpperCase() === 'PUT');
-  const sumField = (items: any[], key: string): number | null => {
-    const values = items.map((row) => numeric(row[key])).filter((value): value is number => value !== null);
-    return values.length ? values.reduce((sum, value) => sum + value, 0) : null;
-  };
-
-  const callVolume = sumField(calls, 'volume');
-  const putVolume = sumField(puts, 'volume');
-  const totalOi = sumField(batch, 'open_interest');
-
-  const price = numeric(underlyingPrice);
-  const ivRows = [...batch]
-    .filter((row) => numeric(row.implied_volatility) !== null)
-    .sort((a, b) => {
-      if (price === null) return 0;
-      return Math.abs((numeric(a.strike) ?? price) - price) - Math.abs((numeric(b.strike) ?? price) - price);
-    })
-    .slice(0, 8);
-  const ivValues = ivRows
-    .map((row) => numeric(row.implied_volatility))
-    .filter((value): value is number => value !== null);
-  const iv = ivValues.length ? ivValues.reduce((sum, value) => sum + value, 0) / ivValues.length : null;
-
-  const unusual = batch.some((row) => {
-    const volume = numeric(row.volume);
-    const oi = numeric(row.open_interest);
-    return volume !== null && oi !== null && volume >= 100 && volume > oi;
-  });
-
-  return {
-    retrieved_at: latestAt || null,
-    source_name: String(batch[0]?.source_name ?? '') || null,
-    call_volume: callVolume,
-    put_volume: putVolume,
-    put_call_ratio: callVolume !== null && callVolume > 0 && putVolume !== null ? putVolume / callVolume : null,
-    total_oi: totalOi,
-    iv,
-    unusual_options_volume: unusual,
-    contract_count: batch.length,
-  };
+  // The staged ingestion contract limits its complete batches to 1,000.
+  if (count !== null && count > (data ?? []).length) throw new Error('The option snapshot is incomplete. Refresh options data before using its totals.');
+  return summarizeOptionBatch((data ?? []) as Record<string, unknown>[], underlyingPrice);
 }
 
 export async function fetchCandidates(signalId: number): Promise<ContractCandidate[]> {

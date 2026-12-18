@@ -48,14 +48,14 @@ async function requireUser(req: Request) {
 
 function liquidityScore(row: AnyRow): number {
   const spread = n(row.spread_pct);
-  const oi = n(row.open_interest) ?? 0;
-  const volume = n(row.volume) ?? 0;
+  const oi = n(row.open_interest);
+  const volume = n(row.volume);
 
   // Missing quote spread is an execution limitation, not a reason to discard a
   // research candidate. It receives only a small liquidity contribution.
   const spreadPart = spread === null ? 15 : spread <= 5 ? 100 : spread <= 10 ? 75 : spread <= 20 ? 40 : 5;
-  const oiPart = oi >= 1000 ? 100 : oi >= 500 ? 85 : oi >= 100 ? 65 : oi >= 20 ? 35 : 10;
-  const volumePart = volume >= 500 ? 100 : volume >= 100 ? 80 : volume >= 20 ? 55 : volume >= 5 ? 30 : 10;
+  const oiPart = oi === null ? 0 : oi >= 1000 ? 100 : oi >= 500 ? 85 : oi >= 100 ? 65 : oi >= 20 ? 35 : 10;
+  const volumePart = volume === null ? 0 : volume >= 500 ? 100 : volume >= 100 ? 80 : volume >= 20 ? 55 : volume >= 5 ? 30 : 10;
   return Math.round(spreadPart * 0.45 + oiPart * 0.35 + volumePart * 0.20);
 }
 
@@ -66,7 +66,9 @@ const profiles = [
 ] as const;
 
 function scoreContract(row: AnyRow, targetDelta: number, targetDte: number): number {
-  const delta = Math.abs(n(row.delta) ?? 0);
+  const observedDelta = n(row.delta);
+  if (observedDelta === null) return -1;
+  const delta = Math.abs(observedDelta);
   const dte = daysTo(String(row.expiration));
   const liq = liquidityScore(row);
   const deltaScore = clamp(100 - Math.abs(delta - targetDelta) * 260);
@@ -106,6 +108,8 @@ Deno.serve(async (req) => {
         .from('option_market_snapshots')
         .select('retrieved_at')
         .eq('underlying_symbol', symbol)
+        .eq('is_demo', false)
+        .like('source_name','Massive Options%')
         .gte('retrieved_at', new Date(Date.now() - 36 * 3600000).toISOString())
         .order('retrieved_at', { ascending: false })
         .limit(1)
@@ -121,6 +125,8 @@ Deno.serve(async (req) => {
         .select('*')
         .eq('underlying_symbol', symbol)
         .eq('retrieved_at', latest.retrieved_at)
+        .eq('is_demo', false)
+        .like('source_name','Massive Options%')
         .eq('option_type', optionType)
         .order('expiration', { ascending: true })
         .order('strike', { ascending: true })
@@ -133,13 +139,13 @@ Deno.serve(async (req) => {
         const ask = n(row.ask);
         const quoteMid = bid !== null && ask !== null && ask >= bid && ask > 0 ? (bid + ask) / 2 : null;
         const referencePrice = quoteMid ?? n(row.price);
-        return dte >= 7 && dte <= 60 && n(row.strike) !== null && referencePrice !== null && referencePrice > 0;
+        return dte >= 7 && dte <= 60 && n(row.strike) !== null && n(row.delta) !== null && referencePrice !== null && referencePrice > 0;
       });
 
       await db.from('contract_candidates').delete().eq('signal_id', signal.id);
 
       if (!pool.length) {
-        results.push({ symbol, status: 'no_priceable_contracts' });
+        results.push({ symbol, status: 'no_priceable_contracts_with_observed_delta' });
         continue;
       }
 
@@ -168,8 +174,8 @@ Deno.serve(async (req) => {
             ? Math.max(0, targetStock - strike)
             : Math.max(0, strike - targetStock);
         const spread = n(row.spread_pct);
-        const oi = n(row.open_interest) ?? 0;
-        const volume = n(row.volume) ?? 0;
+        const oi = n(row.open_interest);
+        const volume = n(row.volume);
         const flags: string[] = [];
 
         if (!executableQuote) {
@@ -177,8 +183,10 @@ Deno.serve(async (req) => {
           flags.push('bid/ask unavailable');
         }
         if (spread !== null && spread > 10) flags.push('wide spread');
-        if (oi < 100) flags.push('limited open interest');
-        if (volume < 20) flags.push('limited daily volume');
+        if (oi === null) flags.push('open interest unavailable');
+        else if (oi < 100) flags.push('limited open interest');
+        if (volume === null) flags.push('daily volume unavailable');
+        else if (volume < 20) flags.push('limited daily volume');
 
         inserts.push({
           signal_id: signal.id,
@@ -194,8 +202,8 @@ Deno.serve(async (req) => {
           // an indicative reference price from the delayed snapshot aggregate,
           // explicitly identified by the flags below and never called executable.
           mid: referencePrice,
-          volume: Math.round(volume),
-          open_interest: Math.round(oi),
+          volume: volume === null ? null : Math.round(volume),
+          open_interest: oi === null ? null : Math.round(oi),
           implied_volatility: n(row.implied_volatility),
           delta: n(row.delta),
           gamma: n(row.gamma),

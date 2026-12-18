@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { createMassiveClient, MassiveError, quoteTimeframe } from '../_shared/massive.ts';
+import { createMassiveClient, MassiveError, normalizeMassiveOption } from '../_shared/massive.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -94,7 +94,8 @@ Deno.serve(async (req) => {
     const universe = [...new Set(symbols)].slice(0, 20);
     if (!universe.length) return json({ error: 'No symbols configured.' }, 400);
 
-    // Use the connected key's actual response, not an assumed subscription tier.
+    // Starter is the operator-confirmed tier. Actual returned fields determine availability.
+    const configuredTier = (Deno.env.get('MASSIVE_OPTIONS_TIER') ?? 'starter').trim().toLowerCase();
     const massive = createMassiveClient(massiveKey());
     const providerKey = 'massive_options';
     const capability = 'option_chain';
@@ -114,6 +115,8 @@ Deno.serve(async (req) => {
         .from('quotes')
         .select('id,price')
         .eq('symbol', underlying)
+        .eq('is_demo', false)
+        .in('source_name', ['Massive Stock Snapshot + Aggregates','Massive Daily Aggregates','Massive Frozen Session Close'])
         .order('retrieved_at', { ascending: false })
         .order('as_of', { ascending: false })
         .limit(1)
@@ -170,50 +173,9 @@ Deno.serve(async (req) => {
       chain = [...new Map(
         chain.map((item: any) => [String(item?.details?.ticker ?? ''), item])
       ).values()].filter((item: any) => item?.details?.ticker);
-      const rows = chain.map((item: any) => {
-        const details = item?.details ?? {};
-        const quoteData = item?.last_quote ?? {};
-        const trade = item?.last_trade ?? {};
-        const day = item?.day ?? {};
-        const greeks = item?.greeks ?? {};
-        const bid = n(quoteData.bid);
-        const ask = n(quoteData.ask);
-        const midpoint = n(quoteData.midpoint) ?? (bid !== null && ask !== null ? (bid + ask) / 2 : null);
-        const spreadPct = midpoint && midpoint > 0 && bid !== null && ask !== null
-          ? ((ask - bid) / midpoint) * 100
-          : null;
-        const optionType = String(details.contract_type ?? '').toLowerCase() === 'put' ? 'PUT'
-          : String(details.contract_type ?? '').toLowerCase() === 'call' ? 'CALL'
-          : null;
-
-        return {
-          underlying_symbol: underlying,
-          option_symbol: String(details.ticker ?? ''),
-          instrument_id: String(details.ticker ?? '') || null,
-          option_type: optionType,
-          strike: n(details.strike_price),
-          expiration: String(details.expiration_date ?? ''),
-          price: n(trade.price) ?? midpoint ?? n(day.close),
-          bid,
-          ask,
-          volume: n(day.volume),
-          open_interest: n(item?.open_interest),
-          implied_volatility: n(item?.implied_volatility),
-          delta: n(greeks.delta),
-          gamma: n(greeks.gamma),
-          theta: n(greeks.theta),
-          vega: n(greeks.vega),
-          spread_pct: spreadPct,
-          retrieved_at: now,
-          source_name: 'Massive Options · ' + quoteTimeframe(item),
-          is_demo: false,
-        };
-      }).filter((row: AnyRow) =>
-        row.option_symbol &&
-        ['CALL', 'PUT'].includes(String(row.option_type)) &&
-        row.strike !== null &&
-        row.expiration
-      );
+      const rows = chain.map(item => normalizeMassiveOption(item, underlying, now, configuredTier))
+        .filter((row): row is NonNullable<typeof row> => row !== null);
+      const excludedContracts = chain.length - rows.length;
 
       if (rows.length) {
         stage = `store Massive option chain for ${underlying}`;
@@ -264,6 +226,7 @@ Deno.serve(async (req) => {
         ok: rows.length > 0,
         status: rows.length ? 'available' : 'no_data',
         contracts: rows.length,
+        excluded_nonstandard_or_invalid: excludedContracts,
         observed_field_counts: greekCoverage,
         call_volume: callVolume,
         put_volume: putVolume,
@@ -327,6 +290,7 @@ Deno.serve(async (req) => {
     return json({
       success: true,
       provider: 'Massive',
+      configured_tier: configuredTier,
       mode: 'connected_snapshot',
       entitlement_status: 'available_or_partial',
       contracts_written: totalRows,

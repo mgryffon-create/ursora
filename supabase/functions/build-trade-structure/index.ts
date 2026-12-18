@@ -124,6 +124,8 @@ Deno.serve(async (req) => {
         .from('option_market_snapshots')
         .select('retrieved_at')
         .eq('underlying_symbol', underlying)
+        .eq('is_demo', false)
+        .like('source_name', 'Massive Options%')
         .gte('retrieved_at', new Date(Date.now() - 36 * 3600000).toISOString())
         .order('retrieved_at', { ascending: false })
         .limit(1)
@@ -136,6 +138,8 @@ Deno.serve(async (req) => {
         .select('*')
         .eq('underlying_symbol', underlying)
         .eq('retrieved_at', latestBatch.retrieved_at)
+        .eq('is_demo', false)
+        .like('source_name', 'Massive Options%')
         .order('expiration', { ascending: true })
         .order('strike', { ascending: true })
         .limit(1000);

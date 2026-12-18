@@ -1999,21 +1999,63 @@ export const ThesisView: React.FC<{
           <Panel
             title="Options data"
             right={optionsObserved
-              ? <DataBadge kind="delayed" label="MASSIVE OPTIONS · 15M DELAYED" />
+              ? <DataBadge kind="delayed" label="OPTIONS SNAPSHOT · NOT LIVE QUOTES" />
               : undefined}
           >
             <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-5">
               <Metric label="Call volume" value={compact(optionCallVolume)} />
               <Metric label="Put volume" value={compact(optionPutVolume)} />
               <Metric label="Put/call ratio" value={num(optionPutCallRatio)} />
-              <Metric label="Total open interest" value={compact(optionTotalOi)} />
-              <Metric label="Unusual volume screen" value={optionSummary ? (optionSummary.unusual_options_volume ? 'TRIGGERED' : 'not triggered') : null} mono={false} valueClass={optionSummary?.unusual_options_volume ? 'text-amber-300' : undefined} />
+              <Metric label="Chain-window open interest" value={compact(optionTotalOi)} />
+              <Metric label="Unusual volume screen" value={optionSummary?.unusual_options_volume == null ? null : optionSummary.unusual_options_volume ? 'TRIGGERED' : 'not triggered'} mono={false} valueClass={optionSummary?.unusual_options_volume ? 'text-amber-300' : undefined} />
               <Metric label="Implied volatility" value={ivPct(optionIv)} />
               <Metric label="IV change" value={pct(quote?.iv_change ? Number(quote.iv_change) * 100 : null)} />
               <Metric label="IV rank" value={quote?.iv_rank} />
               <Metric label="IV percentile" value={quote?.iv_percentile} />
               <Metric label="ATM spread (selected)" value={balanced?.spread_pct ? `${num(balanced.spread_pct)}%` : null} />
             </div>
+            {optionSummary && (
+              <div className="mt-3 space-y-3 rounded-sm border border-zinc-800 bg-black/20 p-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-semibold text-zinc-200">Latest stored Massive option chain</div>
+                    <p className="mt-1 text-[11px] text-zinc-400">
+                      {optionSummary.source_name ?? 'Massive Options'} · retrieved {stampET(optionSummary.retrieved_at) ?? 'time unavailable'}.
+                      This is the latest stored snapshot and may postdate the analysis run above.
+                    </p>
+                  </div>
+                  <DataBadge kind="delayed" label={optionSummary.bid_ask_count === 0 ? 'RESEARCH ONLY · NO BID/ASK' : 'SNAPSHOT · VERIFY QUOTES'} />
+                </div>
+                <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-5">
+                  <Metric label="Contracts observed" value={optionSummary.contract_count} />
+                  {(['delta','gamma','theta','vega','implied_volatility','volume','open_interest'] as const).map(field => (
+                    <Metric key={field} label={field === 'implied_volatility' ? 'IV coverage' : field === 'open_interest' ? 'OI coverage' : field[0].toUpperCase() + field.slice(1) + ' coverage'}
+                      value={`${optionSummary.field_coverage[field]} / ${optionSummary.contract_count}`} />
+                  ))}
+                  <Metric label="Valid bid/ask" value={`${optionSummary.bid_ask_count} / ${optionSummary.contract_count}`} />
+                </div>
+                <p className="text-[11px] text-zinc-500">Totals and coverage apply to the ingested strike/expiry window, not the entire exchange-listed chain. Greeks can be missing even on a valid plan. Zero is displayed only when actually returned.</p>
+                <div className="grid gap-2 lg:grid-cols-2">
+                  {[{ label: 'Nearest-strike call', item: optionSummary.nearest_call }, { label: 'Nearest-strike put', item: optionSummary.nearest_put }].map(({label,item}) => (
+                    <div key={label} className="rounded-sm border border-zinc-800 p-2.5">
+                      <div className="font-mono text-[10px] uppercase text-zinc-400">{label}</div>
+                      {item ? <>
+                        <div className="mt-1 text-[11px] text-zinc-300">{item.symbol} · {item.expiration} · strike {num(item.strike)}</div>
+                        <div className="mt-2 grid grid-cols-3 gap-2">
+                          <Metric label="Reference price" value={num(item.price)} />
+                          <Metric label="IV" value={ivPct(item.implied_volatility)} />
+                          <Metric label="Delta" value={num(item.delta,3)} />
+                          <Metric label="Gamma" value={num(item.gamma,4)} />
+                          <Metric label="Theta" value={num(item.theta,3)} />
+                          <Metric label="Vega" value={num(item.vega,3)} />
+                        </div>
+                      </> : <p className="mt-1 text-[11px] text-zinc-500">No comparable contract in the stored window.</p>}
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[11px] text-zinc-500">These examples are descriptive chain observations, not selected trades or executable prices.</p>
+              </div>
+            )}
             <details className="mt-3 rounded-sm border border-amber-500/30 bg-amber-500/[0.06] p-3">
               <summary className="cursor-pointer font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-amber-300">
                 Why options flow is not automatically read as directional
@@ -2048,16 +2090,15 @@ export const ThesisView: React.FC<{
             </div>
             <div className="mt-3 rounded-sm border border-zinc-800 bg-black/20 p-2.5 text-[11px] leading-relaxed text-zinc-500">
               Large individual trades and block transactions: <span className="font-mono text-zinc-300">DATA UNAVAILABLE</span>.
-              Massive Options Starter supplies delayed chain snapshots, Greeks, IV, volume and open interest, but this
-              plan does not supply the individual trade-print context URSORA would need to show size, side and exchange here.
+              Massive Options Starter supplies delayed chain snapshots, Greeks, IV, volume and open interest when returned. It excludes individual trade prints and bid/ask quotes, so URSORA cannot confirm order execution, spread, or trade side from this feed.
             </div>
-            {quote && (
+            {optionSummary && (
               <Provenance
-                sourceName={optionsObserved ? 'Massive Options Starter · 15m delayed' : 'Options data unavailable'}
+                sourceName={optionSummary.source_name ?? 'Massive Options'}
                 sourceType="Market Data"
-                publishedAt={optionSummary?.retrieved_at ?? quote.as_of}
-                retrievedAt={optionSummary?.retrieved_at ?? quote.retrieved_at}
-                confidence={optionsObserved ? 0.86 : null}
+                publishedAt={null}
+                retrievedAt={optionSummary.retrieved_at}
+                confidence={null}
               />
             )}
           </Panel>
@@ -2409,7 +2450,7 @@ export const ThesisView: React.FC<{
                     </div>
                     <div className="mt-2 grid grid-cols-2 gap-1.5">
                       <Metric label="Bid / Ask" value={c.bid != null && c.ask != null ? `${num(c.bid)} / ${num(c.ask)}` : null} />
-                      <Metric label="Mid" value={num(c.mid)} />
+                      <Metric label={c.bid != null && c.ask != null ? "Quote midpoint" : "Indicative reference"} value={num(c.mid)} />
                       <Metric label="Spread" value={c.spread_pct != null ? `${num(c.spread_pct)}%` : null} valueClass={Number(c.spread_pct) > 6 ? 'text-amber-300' : undefined} />
                       <Metric label="Liquidity" value={c.liquidity_score} />
                       <Metric label="Volume" value={compact(c.volume)} />

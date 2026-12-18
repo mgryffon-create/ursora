@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMassiveClient, MassiveError, getMassiveNews, getMassiveEarnings, getMassiveTreasuries, getMassiveHistoricalGreeks, massiveUrl, massiveNumber, normalizeMassiveNews, quoteTimeframe } from '../supabase/functions/_shared/massive.ts';
+import { createMassiveClient, MassiveError, getMassiveNews, getMassiveEarnings, getMassiveTreasuries, getMassiveHistoricalGreeks, massiveUrl, massiveNumber, normalizeMassiveNews, normalizeMassiveOption, quoteTimeframe } from '../supabase/functions/_shared/massive.ts';
 
 const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
@@ -67,4 +67,30 @@ test('zero is observed, missing is null, and latency is based on the response', 
   assert.match(quoteTimeframe({ last_quote: { timeframe: 'REAL-TIME' }, last_trade: { timeframe: 'DELAYED' } }), /delayed/);
   assert.match(quoteTimeframe({ greeks: { delta: 0 } }), /unreported/);
   assert.match(quoteTimeframe({ last_quote: { timeframe: 'REAL-TIME' } }), /real-time/);
+});
+
+test('Starter option snapshot supplies actual Greeks and indicative aggregate close without invented quotes', () => {
+  const raw = {
+    details: { ticker: 'O:AAPL270115C00200000', contract_type: 'call', expiration_date: '2027-01-15', strike_price: 200, shares_per_contract: 100 },
+    greeks: { delta: 0.49, gamma: 0.021, theta: -0.08, vega: 0.13 },
+    implied_volatility: 0.28, open_interest: 0, day: { close: 2.15, volume: 44 },
+  };
+  const row = normalizeMassiveOption(raw, 'AAPL', '2026-12-18T15:00:00Z', 'starter');
+  assert.equal(row?.delta, 0.49);
+  assert.equal(row?.gamma, 0.021);
+  assert.equal(row?.theta, -0.08);
+  assert.equal(row?.vega, 0.13);
+  assert.equal(row?.price, 2.15);
+  assert.equal(row?.open_interest, 0);
+  assert.equal(row?.bid, null);
+  assert.equal(row?.ask, null);
+  assert.equal(row?.spread_pct, null);
+  assert.match(row?.source_name ?? '', /15m delayed aggregates/);
+  const missing = normalizeMassiveOption({ ...raw, greeks: {}, day: {} }, 'AAPL', '2026-12-18T15:00:00Z', 'starter');
+  assert.equal(missing?.delta, null);
+  assert.equal(missing?.price, null);
+  const crossed = normalizeMassiveOption({ ...raw, last_quote: { bid: 3, ask: 2, timeframe: 'DELAYED' } }, 'AAPL','2026-12-18T15:00:00Z','starter');
+  assert.equal(crossed?.spread_pct, null);
+  assert.equal(crossed?.bid, null);
+  assert.equal(normalizeMassiveOption({ ...raw, details: { ...raw.details, shares_per_contract: 50 } }, 'AAPL','2026-12-18T15:00:00Z','starter'), null);
 });

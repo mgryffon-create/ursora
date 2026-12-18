@@ -32,3 +32,10 @@ Provider docs: https://massive.com/docs/rest/stocks/news ; https://massive.com/d
 
 ## Local verification
 `node --test tests/massive.test.ts` (Node 24 or compatible TypeScript support). Mocks verify origin-safe Bearer auth, bounded pagination, subscription/rate errors, per-ticker news sentiment, official endpoint filters, and quote latency/missing-value handling. No calls to the live Massive key or production database were made.
+
+## Confirmed Options Starter configuration
+The operator confirmed Options Starter (individual subscription). Its published coverage includes current Greeks and IV, current open interest, delayed aggregates and chain snapshots; individual trades and quotes are not included. Do not enable historical Greeks analytics without a separate entitlement. See https://massive.com/pricing?product=options and https://massive.com/knowledge-base/article/does-massive-have-an-endpoint-that-returns-the-latest-trades-quotes-and-aggregates-in-one-request .
+
+Set `MASSIVE_OPTIONS_TIER=starter` in the actual URSORA project when verifying deployment. The configured tier supplies a latency label for aggregate-only responses; if API quotes or trades report a different timeframe, use the observed timeframe. Normalization limits premium math to standard 100-share contracts and excludes invalid/nonstandard records. The latest-chain coverage UI reads the actual stored Massive batch separately from immutable analysis evidence, reports field counts and nearest-strike descriptive observations, and does not interpret aggregate close as a bid/ask midpoint. Research candidates require observed delta and an observed price; missing volume/OI are null. All option analysis and candidate reads exclude demo or prior non-Massive sources.
+
+Tests: `node --test tests/massive.test.ts tests/option-market-summary.test.ts`. The existing 1,000-contract end-to-end bound is unchanged; large chains that cannot be completely retrieved remain unrefreshed and must be addressed with verified pagination across all consumers before expanding. No live access has been validated.
