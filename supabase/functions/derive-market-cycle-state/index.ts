@@ -46,8 +46,7 @@ function median(values: number[]): number | null {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-function etParts(value: string) {
-  const parts = new Intl.DateTimeFormat('en-CA', {
+const easternFormatter = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/New_York',
     year: 'numeric',
     month: '2-digit',
@@ -55,12 +54,21 @@ function etParts(value: string) {
     hour: '2-digit',
     minute: '2-digit',
     hourCycle: 'h23',
-  }).formatToParts(new Date(value));
+});
+const easternPartsCache = new Map<string, { session: string; slot: string }>();
+function etParts(value: string) {
+  const cached = easternPartsCache.get(value);
+  if (cached) return cached;
+  const parts = easternFormatter.formatToParts(new Date(value));
   const get = (type: string) => parts.find((part) => part.type === type)?.value ?? '';
-  return {
+  const result = {
     session: `${get('year')}-${get('month')}-${get('day')}`,
     slot: `${get('hour')}:${get('minute')}`,
   };
+  // Bound cache size across reused workers. Formatting is independent of ticker.
+  if (easternPartsCache.size >= 4096) easternPartsCache.clear();
+  easternPartsCache.set(value, result);
+  return result;
 }
 
 function rangePosition(price: number | null, bars: AnyRow[]): number | null {
@@ -74,24 +82,20 @@ function rangePosition(price: number | null, bars: AnyRow[]): number | null {
   return Math.max(0, Math.min(1, (price - low) / (high - low)));
 }
 
-function normalizedVolumeAt(
-  bars: AnyRow[],
-  index: number,
-): number | null {
-  const bar = bars[index];
-  const volume = n(bar?.volume);
-  if (volume === null || volume <= 0) return null;
-  const { session, slot } = etParts(String(bar.bar_time));
-  const comparable = bars
-    .slice(0, index)
-    .filter((candidate) => {
-      const parts = etParts(String(candidate.bar_time));
-      return parts.slot === slot && parts.session !== session;
-    })
-    .map((candidate) => n(candidate.volume))
-    .filter((v): v is number => v !== null && v > 0);
-  const baseline = median(comparable);
-  return baseline && baseline > 0 ? volume / baseline : null;
+// Build each bar's volume baseline once per causal window. Exclude the
+// current session, exactly as the original same-slot comparison did.
+function volumeRatios(bars: AnyRow[]): Array<number | null> {
+  const bySlot = new Map<string, Array<{ session: string; volume: number }>>();
+  return bars.map((bar) => {
+    const volume = n(bar.volume);
+    if (volume === null || volume <= 0) return null;
+    const { session, slot } = etParts(String(bar.bar_time));
+    const earlier = bySlot.get(slot) ?? [];
+    const baseline = median(earlier.filter((entry) => entry.session !== session).map((entry) => entry.volume));
+    earlier.push({ session, volume });
+    bySlot.set(slot, earlier);
+    return baseline && baseline > 0 ? volume / baseline : null;
+  });
 }
 
 function deriveCycle(
@@ -173,6 +177,15 @@ function deriveCycle(
     reason: string;
   };
   const candidates: Candidate[] = [];
+  const ratios = volumeRatios(bars);
+  // Suffix bounds eliminate repeated slicing and scans after each confirmation.
+  const minLow: number[] = [], maxHigh: number[] = [], minClose: number[] = [], maxClose: number[] = [];
+  for (let i = bars.length - 1; i >= 0; i--) {
+    minLow[i] = Math.min(Number(bars[i].low), minLow[i + 1] ?? Infinity);
+    maxHigh[i] = Math.max(Number(bars[i].high), maxHigh[i + 1] ?? -Infinity);
+    minClose[i] = Math.min(Number(bars[i].close), minClose[i + 1] ?? Infinity);
+    maxClose[i] = Math.max(Number(bars[i].close), maxClose[i + 1] ?? -Infinity);
+  }
 
   for (let i = 1; i < bars.length - 2; i += 1) {
     const prev = bars[i - 1];
@@ -196,10 +209,10 @@ function deriveCycle(
       );
       if (confirmIndex > i) {
         const confirmation = Number(bars[confirmIndex].close);
-        const volumeRatio = normalizedVolumeAt(bars, confirmIndex);
-        const later = bars.slice(confirmIndex + 1);
-        const held = later.length === 0 || Math.min(...later.map((x) => Number(x.low))) >= low - medianRange * 0.15;
-        const followThrough = later.length === 0 || Math.max(...later.map((x) => Number(x.close))) >= confirmation + medianRange * 0.15;
+        const volumeRatio = ratios[confirmIndex];
+        const last = confirmIndex === bars.length - 1;
+        const held = last || minLow[confirmIndex + 1] >= low - medianRange * 0.15;
+        const followThrough = last || maxClose[confirmIndex + 1] >= confirmation + medianRange * 0.15;
         if (rejection >= 0.42 && held && followThrough && (volumeRatio === null || volumeRatio >= 0.85)) {
           candidates.push({
             direction: 'bullish',
@@ -228,10 +241,10 @@ function deriveCycle(
       );
       if (confirmIndex > i) {
         const confirmation = Number(bars[confirmIndex].close);
-        const volumeRatio = normalizedVolumeAt(bars, confirmIndex);
-        const later = bars.slice(confirmIndex + 1);
-        const held = later.length === 0 || Math.max(...later.map((x) => Number(x.high))) <= high + medianRange * 0.15;
-        const followThrough = later.length === 0 || Math.min(...later.map((x) => Number(x.close))) <= confirmation - medianRange * 0.15;
+        const volumeRatio = ratios[confirmIndex];
+        const last = confirmIndex === bars.length - 1;
+        const held = last || maxHigh[confirmIndex + 1] <= high + medianRange * 0.15;
+        const followThrough = last || minClose[confirmIndex + 1] <= confirmation - medianRange * 0.15;
         if (rejection >= 0.42 && held && followThrough && (volumeRatio === null || volumeRatio >= 0.85)) {
           candidates.push({
             direction: 'bearish',
@@ -258,7 +271,7 @@ function deriveCycle(
     const priorHigh = Math.max(...prior.map((bar) => Number(bar.high)));
     const priorLow = Math.min(...prior.map((bar) => Number(bar.low)));
     const latestClose = Number(latest.close);
-    const volumeRatio = normalizedVolumeAt(bars, lastIndex);
+    const volumeRatio = ratios[lastIndex];
 
     if (latestClose > priorHigh && (volumeRatio === null || volumeRatio >= 0.95)) {
       candidates.push({

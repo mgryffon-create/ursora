@@ -180,10 +180,14 @@ export async function runFreshAnalysis(
       }
     }
 
-    try {
-      await callEdge(EDGE_FUNCTIONS.marketCycle, { symbols: selectedSymbols });
-    } catch (error) {
-      warnings.push(warning('market cycle state', error));
+    // Isolate the work per ticker so one expensive replay cannot discard the
+    // cycle refresh for all six symbols.
+    for (const symbol of selectedSymbols) {
+      try {
+        await callEdge(EDGE_FUNCTIONS.marketCycle, { symbols: [symbol] });
+      } catch (error) {
+        warnings.push(warning(`${symbol} market cycle state`, error));
+      }
     }
   }
 
