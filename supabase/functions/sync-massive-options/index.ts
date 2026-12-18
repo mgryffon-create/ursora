@@ -1,4 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { createMassiveClient, MassiveError, quoteTimeframe } from '../_shared/massive.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -63,43 +64,6 @@ function dateOnly(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function massiveGet(path: string, params: Record<string, string | number | boolean> = {}) {
-  const url = new URL(`https://api.massive.com${path}`);
-  for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
-  return massiveGetUrl(url.toString());
-}
-
-async function massiveGetUrl(urlValue: string) {
-  const url = new URL(urlValue, 'https://api.massive.com');
-  let lastError: unknown = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const response = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${massiveKey()}`,
-          Accept: 'application/json',
-        },
-      });
-      const raw = await response.text();
-      let body: any = raw;
-      try { body = raw ? JSON.parse(raw) : null; } catch {}
-
-      if (!response.ok) {
-        throw new Error(`Massive returned HTTP ${response.status}: ${typeof body === 'string' ? body : JSON.stringify(body)}`);
-      }
-      return body;
-    } catch (error) {
-      lastError = error;
-      const message = errorMessage(error);
-      if (!/429|rate|limit|5\d\d|temporar/i.test(message) || attempt === 1) throw error;
-      await sleep(1200);
-    }
-  }
-  throw lastError;
-}
-
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   if (req.method !== 'POST') return json({ error: 'POST required' }, 405);
@@ -130,10 +94,8 @@ Deno.serve(async (req) => {
     const universe = [...new Set(symbols)].slice(0, 20);
     if (!universe.length) return json({ error: 'No symbols configured.' }, 400);
 
-    // Options Starter has unlimited API calls. A swing-analysis run should not
-    // have partial option coverage simply because the previous implementation
-    // rotated five symbols at a time. Refresh every symbol in the configured
-    // universe on each run so evidence coverage is complete on the first pass.
+    // Use the connected key's actual response, not an assumed subscription tier.
+    const massive = createMassiveClient(massiveKey());
     const providerKey = 'massive_options';
     const capability = 'option_chain';
     symbols = [...universe];
@@ -168,7 +130,7 @@ Deno.serve(async (req) => {
 
       let chain: any[] = [];
       try {
-        let payload = await massiveGet(
+        const page = await massive.pages(
           `/v3/snapshot/options/${encodeURIComponent(underlying)}`,
           {
             'expiration_date.gte': expirationMin,
@@ -179,17 +141,14 @@ Deno.serve(async (req) => {
             sort: 'expiration_date',
             limit: 250,
           },
+          4,
+          'option chain',
         );
-
-        for (let page = 0; page < 2; page++) {
-          if (Array.isArray(payload?.results)) chain.push(...payload.results);
-          const nextUrl = typeof payload?.next_url === 'string' ? payload.next_url : null;
-          if (!nextUrl) break;
-          payload = await massiveGetUrl(nextUrl);
-        }
+        if (!page.complete) throw new MassiveError('Option chain exceeds the 1,000-contract analysis bound; existing data was preserved.', 422, 'option chain');
+        chain = page.results;
       } catch (error) {
         const message = errorMessage(error);
-        const entitlement = /401|403|subscription|entitle|plan|not.?authorized/i.test(message);
+        const entitlement = error instanceof MassiveError && error.notEntitled;
         if (entitlement) entitlementErrors += 1;
         results.push({
           symbol: underlying,
@@ -246,7 +205,7 @@ Deno.serve(async (req) => {
           vega: n(greeks.vega),
           spread_pct: spreadPct,
           retrieved_at: now,
-          source_name: 'Massive Options Starter · 15m delayed',
+          source_name: 'Massive Options · ' + quoteTimeframe(item),
           is_demo: false,
         };
       }).filter((row: AnyRow) =>
@@ -265,9 +224,13 @@ Deno.serve(async (req) => {
 
       const callRows = rows.filter((row: AnyRow) => row.option_type === 'CALL');
       const putRows = rows.filter((row: AnyRow) => row.option_type === 'PUT');
-      const callVolume = callRows.reduce((sum: number, row: AnyRow) => sum + Number(row.volume ?? 0), 0);
-      const putVolume = putRows.reduce((sum: number, row: AnyRow) => sum + Number(row.volume ?? 0), 0);
-      const totalOI = rows.reduce((sum: number, row: AnyRow) => sum + Number(row.open_interest ?? 0), 0);
+      // These totals cover the requested strike/expiry window, not the entire listed market.
+      const sumObserved = (items: AnyRow[], field: string) => items.length && items.every(row => row[field] !== null)
+        ? items.reduce((sum, row) => sum + Number(row[field]), 0) : null;
+      const callVolume = sumObserved(callRows, 'volume');
+      const putVolume = sumObserved(putRows, 'volume');
+      const totalOI = sumObserved(rows, 'open_interest');
+      const putCallRatio = callVolume !== null && callVolume > 0 && putVolume !== null ? putVolume / callVolume : null;
       const atmRows = [...rows]
         .sort((a: AnyRow, b: AnyRow) =>
           Math.abs(Number(a.strike) - underlyingPrice) - Math.abs(Number(b.strike) - underlyingPrice)
@@ -277,17 +240,19 @@ Deno.serve(async (req) => {
         .map((row: AnyRow) => n(row.implied_volatility))
         .filter((value: number | null): value is number => value !== null);
       const atmIv = atmIvs.length ? atmIvs.reduce((a: number, b: number) => a + b, 0) / atmIvs.length : null;
-      const unusual = rows.some((row: AnyRow) =>
-        Number(row.volume ?? 0) >= 100 &&
-        Number(row.volume ?? 0) > Number(row.open_interest ?? 0)
+      const hasUnusual = rows.some((row: AnyRow) =>
+        row.volume !== null && row.open_interest !== null &&
+        Number(row.volume) >= 100 && Number(row.volume) > Number(row.open_interest)
       );
 
-      if (quote?.id) {
+      const unusual = hasUnusual ? true : rows.length && rows.every(row => row.volume !== null && row.open_interest !== null) ? false : null;
+      const greekCoverage = Object.fromEntries(['delta','gamma','theta','vega','implied_volatility','bid','ask'].map(field => [field, rows.filter((row: AnyRow) => row[field] !== null).length]));
+      if (quote?.id && rows.length) {
         const { error: updateError } = await db.from('quotes').update({
-          call_volume: callVolume || null,
-          put_volume: putVolume || null,
-          put_call_ratio: callVolume > 0 ? putVolume / callVolume : null,
-          total_oi: totalOI || null,
+          call_volume: callVolume,
+          put_volume: putVolume,
+          put_call_ratio: putCallRatio,
+          total_oi: totalOI,
           iv: atmIv,
           unusual_options_volume: unusual,
         }).eq('id', quote.id);
@@ -296,12 +261,13 @@ Deno.serve(async (req) => {
 
       results.push({
         symbol: underlying,
-        ok: true,
+        ok: rows.length > 0,
         status: rows.length ? 'available' : 'no_data',
         contracts: rows.length,
+        observed_field_counts: greekCoverage,
         call_volume: callVolume,
         put_volume: putVolume,
-        put_call_ratio: callVolume > 0 ? putVolume / callVolume : null,
+        put_call_ratio: putCallRatio,
         total_open_interest: totalOI,
         atm_iv: atmIv,
         unusual_options_volume: unusual,
@@ -312,8 +278,8 @@ Deno.serve(async (req) => {
         capability,
         symbol: underlying,
         last_attempt: now,
-        last_success: now,
-        last_error: null,
+        ...(rows.length ? { last_success: now } : {}),
+        last_error: rows.length ? null : 'Massive returned no usable contracts.',
         item_count: rows.length,
         updated_at: now,
       }, { onConflict: 'provider_key,capability,symbol' });
@@ -326,16 +292,16 @@ Deno.serve(async (req) => {
       interface_name: 'OptionsDataProvider',
       display_name: 'Massive Options',
       adapter: 'MassiveOptionChainSnapshotAdapter',
-      mode: allEntitlementBlocked ? 'error' : 'connected',
+      mode: totalRows === 0 ? 'error' : 'connected',
       supplies: ['option chain snapshots', 'bid/ask', 'volume', 'open interest', 'implied volatility', 'Greeks'],
       candidate_providers: ['Massive'],
       secret_env_name: 'MASSIVE_API_KEY',
       docs_url: 'https://massive.com/docs/rest/options/snapshots/option-chain-snapshot',
       notes: allEntitlementBlocked
         ? 'The current Massive API entitlement did not allow option-chain snapshots on the latest refresh.'
-        : 'Massive Options Starter is connected. URSORA ingests 15-minute-delayed option-chain snapshots with Greeks, IV, OI, volume and quote fields where supplied by the plan.',
+        : 'Massive option-chain snapshots retain provider-reported quote/trade latency and observed Greeks, IV, OI and volume. Missing fields are not inferred. Field coverage is reported per symbol.',
       last_sync: now,
-      last_error: allEntitlementBlocked ? 'Massive option-chain snapshot entitlement is unavailable for this API key/plan.' : null,
+      last_error: totalRows === 0 ? (allEntitlementBlocked ? 'Massive option-chain snapshot entitlement is unavailable for this API key/plan.' : 'No usable complete option chains were returned.') : null,
     }, { onConflict: 'provider_key' });
 
     if (allEntitlementBlocked) {
@@ -361,7 +327,7 @@ Deno.serve(async (req) => {
     return json({
       success: true,
       provider: 'Massive',
-      mode: 'connected_delayed',
+      mode: 'connected_snapshot',
       entitlement_status: 'available_or_partial',
       contracts_written: totalRows,
       symbols_requested: universe,
