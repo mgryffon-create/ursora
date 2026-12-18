@@ -70,7 +70,7 @@ const App = () => (
             <BrowserRouter>
               <Routes>
                 <Route path="/" element={<AccountGate><Index /></AccountGate>} />
-                <Route path="/legal" element={<LegalPage />} />
+                <Route path="/legal" element={<LegalPage acceptancePanel={<AccountGate embedded onAcknowledged={()=>window.location.assign("/")}><a href="/" className="inline-block rounded border border-sky-600 px-4 py-2 text-sky-200">Return to URSORA</a></AccountGate>} />} />
                 <Route path="/account" element={<AccountGate><AccountSecurity /></AccountGate>} />
                 <Route path="/account/recovery" element={<PasswordRecovery />} />
                 <Route path="*" element={<NotFound />} />
