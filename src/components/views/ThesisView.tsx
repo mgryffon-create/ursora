@@ -23,6 +23,7 @@ import {
   SourceBadge, Spinner, Unavailable, Val,
 } from '@/components/common/Primitives';
 import PriceChart from '@/components/charts/PriceChart';
+import IntradayAnalysis from '@/components/IntradayAnalysis';
 import AnalystChat from '@/components/AnalystChat';
 import { cn } from '@/lib/utils';
 
@@ -1362,6 +1363,7 @@ export const ThesisView: React.FC<{
             { v: 'score', l: 'Score rationale', Icon: Gauge },
             { v: 'market', l: 'Market conditions', Icon: LineChart },
             { v: 'price', l: 'Price movement', Icon: LineChart },
+            { v: 'intraday', l: 'Intraday', Icon: LineChart },
             { v: 'options', l: 'Options data', Icon: Layers },
             { v: 'news', l: 'News & market events', Icon: Newspaper },
             { v: 'exec', l: 'Executive statements', Icon: MessageSquareQuote },
@@ -1375,6 +1377,12 @@ export const ThesisView: React.FC<{
             </TabsTrigger>
           ))}
         </TabsList>
+
+        <TabsContent value="intraday" className="mt-3">
+          {signal.is_demo ? (
+            <p className="rounded border border-zinc-800 p-4 text-sm text-zinc-400">Open a non-demo ticker to view provider-backed intraday analysis.</p>
+          ) : activeTab === 'intraday' ? <IntradayAnalysis key={signal.symbol} symbol={signal.symbol} /> : null}
+        </TabsContent>
 
         <TabsContent value="score" className="mt-3 space-y-3">
           <Panel
