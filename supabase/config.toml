@@ -10,3 +10,6 @@ verify_jwt = false
 verify_jwt = false
 [functions.sync-webull-market]
 verify_jwt = false
+
+[functions.analyze-intraday]
+verify_jwt = true

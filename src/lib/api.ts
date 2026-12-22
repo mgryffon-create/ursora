@@ -145,6 +145,7 @@ export const EDGE_FUNCTIONS = {
   historicalReconstruction: 'reconstruct-historical-trades',
   chartBars: 'sync-chart-bars',
   marketCycle: 'derive-market-cycle-state',
+  intradayAnalysis: 'analyze-intraday',
   snapTradeRegister: 'snaptrade-register-user-v2',
   snapTradePortal: 'snaptrade-connection-portal-v2',
   snapTradeSync: 'sync-snaptrade-accounts-v2',
