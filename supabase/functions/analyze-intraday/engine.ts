@@ -46,12 +46,12 @@ export function aggregate(raw: Bar[], frame: Frame, watermark: number): Candle[]
   ).map(g => ({
     t:g.start,end:g.start+frame*60_000,day:g.day,phase:g.phase,slot:g.slot,
     o:g.bars[0].o,h:Math.max(...g.bars.map(b=>b.h)),l:Math.min(...g.bars.map(b=>b.l)),
-    c:g.bars.at(-1)!.c,v:g.bars.reduce((s,b)=>s+b.v,0),
+    c:g.bars[g.bars.length-1].c,v:g.bars.reduce((s,b)=>s+b.v,0),
   })).sort((a,b)=>a.t-b.t);
 }
 function readFrame(raw: Bar[], frame: Frame, watermark: number) {
   const candles = aggregate(raw,frame,watermark);
-  const last = candles.at(-1);
+  const last = candles[candles.length-1];
   const recent = candles.slice(-6);
   const base = {frame, as_of:last ? iso(last.end):null, phase:last?.phase??null, completed_candles:candles.length};
   if (!last || recent.length < 6) return {...base,direction:'unavailable' as Direction,
@@ -86,11 +86,11 @@ function scenario(pre:Bar[], regular:Bar[], direction:'bullish'|'bearish', minut
     'Opposite premarket boundary'];
   const out:Scenario={direction,name,status:'watching',evidence:'No qualifying opening sweep has been observed.',trigger,target,invalidation:null,steps};
   // Premarket setup is a hypothesis, not a future price call.
-  const pos=(pre.at(-1)!.c-low)/(high-low);
+  const pos=(pre[pre.length-1].c-low)/(high-low);
   const early=pre.slice(0,Math.ceil(pre.length/2));
   const later=pre.slice(Math.ceil(pre.length/2));
   const priorMove=bull?Math.max(...early.map(b=>b.h))>early[0].o:Math.min(...early.map(b=>b.l))<early[0].o;
-  const pressure=later.length>=3 && (bull?later.at(-1)!.c<later[0].c:later.at(-1)!.c>later[0].c);
+  const pressure=later.length>=3 && (bull?later[later.length-1].c<later[0].c:later[later.length-1].c>later[0].c);
   if (!regular.length && minute<570 && priorMove && pressure && (bull?pos<0.45:pos>0.55)) {
     out.status='anticipated';out.evidence='Premarket rejection and directional pressure support watching for the opening sequence; no reversal is confirmed.';
     return out;
@@ -134,7 +134,7 @@ export function analyzeIntraday(symbol:string, raw:Bar[], now=Date.now()) {
   const ordered=clean(raw).filter(b=>b.t<=now);
   // With unknown provider latency, the next observed bar opening is a conservative
   // watermark; omit the provider tail instead of calling a potentially live bar closed.
-  const watermark=Math.min(now,ordered.at(-1)?.t??now);
+  const watermark=Math.min(now,ordered[ordered.length-1]?.t??now);
   const usable=ordered.filter(b=>b.t+FIVE<=watermark);
   const current=eastern(now);
   const dataClock=eastern(watermark);

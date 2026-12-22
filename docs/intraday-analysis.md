@@ -13,7 +13,7 @@ The opening scenarios are symmetric:
 
 ## Deployment
 1. Run the repository frontend build and tests with dependencies installed: npm install (the repository does not currently contain a lockfile), npm run build, node --test tests/*.test.cjs.
-2. Deploy analyze-intraday to the **URSORA** Supabase project specified in supabase/config.toml (not Oreva/Trellis) with the same MASSIVE_API_KEY already used for chart bars. The function validates the Supabase user token itself and requires JWT verification. Include both index.ts and engine.ts.
+2. Deploy analyze-intraday to the **URSORA** Supabase project specified in supabase/config.toml (not Oreva/Trellis) with the same MASSIVE_API_KEY already used for chart bars. The function validates the Supabase user token itself, requires JWT verification, and checks the existing MFA/agreement RPC with the caller's JWT before touching Massive or the cache. Include both index.ts and engine.ts.
 3. Publish the frontend only once the endpoint is deployed. Open a non-demo ticker's Analysis > Intraday, refresh, and confirm current-session timestamps, coverage, provider entitlement, and all three horizons. Verify error handling if data is unavailable.
 4. No SQL migration is required; the function does not write market or user tables. Existing chart and signal functions are unchanged.
 

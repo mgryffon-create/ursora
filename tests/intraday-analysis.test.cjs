@@ -91,3 +91,34 @@ test('15/30/60 frames are calculated separately and never use future bars',()=>{
  assert.ok(result.frames[0].completed_candles>result.frames[1].completed_candles);
  assert.ok(result.frames[1].completed_candles>result.frames[2].completed_candles);
 });
+
+async function endpoint({authorization='Bearer fixture-jwt',allowed=true,status=200,provider={status:'OK',results:[]},symbol='AAPL'}={}){
+ const ts=require('typescript'),fs=require('node:fs'),vm=require('node:vm');
+ let handler;const requests=[];
+ const db={auth:{getUser:async()=>({data:{user:{id:'fixture'}},error:null})}};
+ const context={exports:{},require:name=>name.startsWith('npm:')?{createClient:()=>db}:engine,
+  Deno:{env:{get:key=>key==='SUPABASE_URL'?'https://fixture.supabase.test':'fixture-secret'},serve:fn=>{handler=fn}},
+  Request,Response,URL,URLSearchParams,AbortSignal,console,
+  fetch:async(url,options)=>{requests.push({url:String(url),options});return String(url).includes('account_api_allowed')?new Response(JSON.stringify(allowed)):new Response(JSON.stringify(provider),{status});}};
+ const compiled=ts.transpileModule(fs.readFileSync('supabase/functions/analyze-intraday/index.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+ vm.runInNewContext(compiled,context);
+ const headers={'Content-Type':'application/json'};if(authorization)headers.Authorization=authorization;
+ const response=await handler(new Request('https://fixture.test',{method:'POST',headers,body:JSON.stringify({symbol})}));
+ return {status:response.status,body:await response.json(),requests};
+}
+test('endpoint denies unauthenticated requests and blocks unapproved accounts before provider access',async()=>{
+ const missing=await endpoint({authorization:null});
+ assert.equal(missing.status,401);assert.equal(missing.requests.length,0);
+ const denied=await endpoint({allowed:false});
+ assert.equal(denied.status,403);assert.equal(denied.requests.length,1);
+ assert.equal(denied.requests[0].options.headers.Authorization,'Bearer fixture-jwt');
+});
+test('endpoint returns a bounded extended-hours aggregate analysis or a clear provider denial',async()=>{
+ const ok=await endpoint();assert.equal(ok.status,200);assert.equal(ok.body.frames.length,3);
+ assert.match(ok.requests[1].url,/api.massive.com\/v2\/aggs\/ticker\/AAPL\/range\/5\/minute/);
+ assert.equal(new URL(ok.requests[1].url).searchParams.get('adjusted'),'false');
+ const denied=await endpoint({status:403,provider:{message:'secret detail'}});
+ assert.equal(denied.status,502);assert.doesNotMatch(denied.body.error,/secret detail/);
+ const invalid=await endpoint({symbol:'../secret'});
+ assert.equal(invalid.status,400);assert.equal(invalid.requests.length,1);
+});

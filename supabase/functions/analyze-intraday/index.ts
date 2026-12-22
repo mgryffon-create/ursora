@@ -15,6 +15,14 @@ Deno.serve(async(req)=>{
     const db=createClient(url,secret,{auth:{persistSession:false}});
     const {data:{user},error}=await db.auth.getUser(auth.slice(7).trim());
     if(error||!user)return json({error:'Invalid or expired session.'},401);
+    // Match URSORA's existing MFA/agreement gate using the caller's JWT.
+    const anon=Deno.env.get('SUPABASE_ANON_KEY');
+    if(!anon)return json({error:'Account verification is not configured.'},503);
+    const allowed=await fetch(url+'/rest/v1/rpc/account_api_allowed',{
+      method:'POST',headers:{'Content-Type':'application/json',apikey:anon,Authorization:auth},body:'{}',signal:AbortSignal.timeout(10000),
+    });
+    if(!allowed.ok||await allowed.json()!==true)return json({error:'Complete account authentication and the current agreement notice before continuing.'},403);
+
     const body=await req.json().catch(()=>({}));
     const symbol=String(body.symbol??'').trim().toUpperCase();
     if(!/^[A-Z][A-Z0-9.-]{0,9}$/.test(symbol))return json({error:'A valid ticker symbol is required.'},400);
